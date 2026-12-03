@@ -101,14 +101,19 @@ fn quality_args(mode: Mode, quality: Option<u32>) -> Vec<String> {
     }
 }
 
-/// Chỉ tải một đoạn [bắt đầu, kết thúc] (giây). ffmpeg chép thẳng dữ liệu, không mã hoá lại nên nhanh (đoạn 10 phút chỉ
-/// mất cỡ thời gian tải); đổi lại điểm bắt đầu rơi vào khung chính gần nhất, có thể sớm hơn giờ chọn vài giây.
-/// (--force-keyframes-at-cuts cắt đúng từng giây nhưng phải mã hoá lại cả đoạn, đoạn dài chạy rất lâu.)
-fn section_args(section: Option<[f64; 2]>) -> Vec<String> {
-    match section {
-        Some([start, end]) if end > start => vec!["--download-sections".into(), format!("*{start}-{end}")],
-        _ => vec![],
+/// Chỉ tải một đoạn [bắt đầu, kết thúc] (giây), cắt đúng từng khung hình.
+/// Chép thẳng dữ liệu (không mã hoá lại) thì nhanh nhưng đầu file còn thừa tới khung chính gần nhất (có thể vài giây),
+/// chỉ được "ẩn" bằng edit list: nhiều trình phát và phần mềm dựng phim bỏ qua nên đoạn bắt đầu sớm hơn và tiếng lệch
+/// hình. Vì vậy cắt chính xác (--force-keyframes-at-cuts) và mã hoá lại bằng H.264 veryfast + AAC: đoạn 60 giây 1080p
+/// mất ~22 giây, mở được ở mọi nơi (kể cả QuickTime). Mặc định của ffmpeg (x264 medium) chậm gấp ba.
+fn section_args(mode: Mode, section: Option<[f64; 2]>) -> Vec<String> {
+    let Some([start, end]) = section.filter(|[start, end]| end > start) else { return vec![] };
+    let mut args = vec!["--download-sections".into(), format!("*{start}-{end}"), "--force-keyframes-at-cuts".into()];
+    if !matches!(mode, Mode::Audio) {
+        args.push("--downloader-args".to_string());
+        args.push("ffmpeg_o:-c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 192k".to_string());
     }
+    args
 }
 
 /// Đuôi tên file của đoạn cắt, ví dụ " (1m05s-2m30s)", để không ghi đè bản tải cả video.
@@ -413,7 +418,7 @@ pub async fn start_download(
     let cookies = crate::login::resolve(&app, cookies).await?;
     let title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     // Cắt đoạn thì phụ đề (của cả video) sẽ lệch giờ: không tải kèm.
-    let subtitle = if section_args(section).is_empty() { subtitle } else { None };
+    let subtitle = if section_args(mode, section).is_empty() { subtitle } else { None };
     let wants_text = subtitle.is_some() && subtitle_text.unwrap_or(false);
     let suffix = section_suffix(section);
     let template = if title.is_some() {
@@ -438,7 +443,7 @@ pub async fn start_download(
         .args(mode_args(mode, audio_format.unwrap_or(AudioFormat::Original)))
         .args(quality_args(mode, quality))
         .args(subtitle_args(mode, subtitle.as_ref()))
-        .args(section_args(section))
+        .args(section_args(mode, section))
         .arg("--")
         .arg(&url)
         .stdout(Stdio::piped())
